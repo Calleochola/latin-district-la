@@ -295,6 +295,86 @@ function useCountdown(dateStr) {
 //   if row.status field exists → only show when status === 'approved' (case-insensitive)
 //   if row has no status field → show as before (legacy rows stay visible)
 
+// ── Google Sheets direct fetch ───────────────────────────────────────────────
+// Calls the public gviz API directly from the browser — no Netlify function needed.
+// Sheet must be set to "Anyone with the link can view".
+
+const SHEET_ID = '1kTmZVGB8Qz9Xy8za6A18GE_NzWvEKFqHHkdSTfbnvcM'
+
+function buildGvizUrl(sheetName) {
+  return `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json&sheet=${encodeURIComponent(sheetName)}&_=${Date.now()}`
+}
+
+function parseGvizResponse(raw) {
+  const start = raw.indexOf('{')
+  const end   = raw.lastIndexOf('}')
+  if (start === -1 || end === -1) throw new Error('Invalid gviz response')
+  return JSON.parse(raw.slice(start, end + 1))
+}
+
+function gvizToRows(table) {
+  if (!table || !table.cols || !table.rows) return []
+  let cols = table.cols.map(c => (c.label || '').trim())
+  let rows = table.rows
+  const hasLabels = cols.some(l => l !== '')
+  if (!hasLabels && rows.length > 0) {
+    const headerRow = rows[0]
+    cols = (headerRow.c || []).map(cell =>
+      cell && cell.v != null ? String(cell.v).trim() : ''
+    )
+    rows = rows.slice(1)
+  }
+  const keys = cols.map(l => l.toLowerCase().replace(/\s+/g, '_'))
+  return rows
+    .map(row => {
+      const obj = {}
+      keys.forEach((key, i) => {
+        const cell = row.c && row.c[i]
+        let raw = null
+        if (cell != null) {
+          const v = cell.v
+          if (typeof v === 'string' && v.startsWith('Date(')) {
+            const m = v.match(/Date\((\d+),(\d+),(\d+)\)/)
+            if (m) {
+              const yr  = m[1]
+              const mo  = String(parseInt(m[2], 10) + 1).padStart(2, '0')
+              const day = String(m[3]).padStart(2, '0')
+              raw = `${yr}-${mo}-${day}`
+            } else {
+              raw = cell.f ?? cell.v
+            }
+          } else {
+            raw = cell.f ?? cell.v
+          }
+        }
+        obj[key] = raw !== null && raw !== undefined ? String(raw).trim() : ''
+      })
+      return obj
+    })
+    .filter(row => Object.values(row).some(v => v !== ''))
+}
+
+async function fetchGvizTab(sheetName) {
+  const res = await fetch(buildGvizUrl(sheetName))
+  if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${sheetName}`)
+  const raw  = await res.text()
+  const json = parseGvizResponse(raw)
+  return gvizToRows(json.table)
+}
+
+async function fetchSheetsData() {
+  const [eventsResult, venuesResult, barcrawlResult] = await Promise.allSettled([
+    fetchGvizTab('Events'),
+    fetchGvizTab('Venues'),
+    fetchGvizTab('BarCrawl'),
+  ])
+  return {
+    events:   (eventsResult.status   === 'fulfilled' ? eventsResult.value   : []).map(r => ({ ...r, flyer_image_url: convertDriveUrl(r.flyer_image_url) })),
+    venues:   (venuesResult.status   === 'fulfilled' ? venuesResult.value   : []).map(r => ({ ...r, photo_url: convertDriveUrl(r.photo_url), venue_image_url: convertDriveUrl(r.venue_image_url) })),
+    barcrawl: barcrawlResult.status === 'fulfilled' ? barcrawlResult.value : [],
+  }
+}
+
 // ── Sheets cache ─────────────────────────────────────────────────────────────
 // Two-layer cache: module-level in-memory (survives page navigation within the
 // same tab) + sessionStorage (survives hard-reload, same session).
@@ -330,9 +410,8 @@ function _freshMemCache() {
 function useSheets() {
   // Admin cache bypass: ?refresh_cache=SECRET bypasses all browser caches and
   // passes the token to the Netlify function so it also bypasses the CDN cache.
-  const params        = new URLSearchParams(window.location.search)
-  const refreshSecret = params.get('refresh_cache')
-  const isAdminRefresh = !!refreshSecret
+  const params         = new URLSearchParams(window.location.search)
+  const isAdminRefresh = !!params.get('refresh_cache')
 
   const cached = isAdminRefresh ? null : (_freshMemCache() || _readStorage())
 
@@ -343,18 +422,13 @@ function useSheets() {
   const [error, setError] = useState(null)
 
   useEffect(() => {
-    const sheetsUrl = isAdminRefresh
-      ? `/.netlify/functions/sheets?refresh=1&token=${encodeURIComponent(refreshSecret)}`
-      : '/.netlify/functions/sheets'
-
     // Normal path: in-memory cache is fresh — skip fetch entirely
     if (!isAdminRefresh && _freshMemCache()) return
 
     const stored = !isAdminRefresh && _readStorage()
     if (stored) {
       // Stale-while-revalidate: data already visible, refresh silently in background
-      fetch(sheetsUrl)
-        .then(r => r.json())
+      fetchSheetsData()
         .then(d => {
           const merged = { ...stored.data, ...d }
           _writeCache(merged)
@@ -365,10 +439,8 @@ function useSheets() {
     }
 
     // No cache (or admin refresh) — fetch fresh and show loading
-    fetch(sheetsUrl)
-      .then(r => r.json())
+    fetchSheetsData()
       .then(d => {
-        // Merge into defaults so a partial/error response never nukes an array key
         const merged = { events: [], venues: [], barcrawl: [], ...d }
         _writeCache(merged)
         setData(merged)
