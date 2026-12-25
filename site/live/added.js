@@ -1,0 +1,2 @@
+// Written by the office. Do not edit.
+const ADDED={"events": [{"title": "New Year's Eve", "date": "2026-12-31", "time": "21:00", "venue": "Florent\u00edn Rooftop Bar", "address": "617 S Spring St", "music": "", "entry": "RSVP required for free entry", "note": "Black tie dress code, strictly enforced. Champagne toast at midnight while supplies last.", "brand": "other", "link": "https://pear.us/latindistrictla/post/nye", "img": "live/1.webp"}], "off": []}
