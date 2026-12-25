@@ -1,11 +1,13 @@
+# The website is the finished static files in "site". Nothing is built.
 [build]
-  command = "npm run build"
-  publish = "dist"
+  publish = "site"
+  # Left empty on purpose: it overrides the "npm run build" saved in the project settings.
+  command = ""
 
+# The old functions in netlify/functions stay in the repository but are not deployed.
+# Netlify picks that folder up by default, so this points at a folder that does not exist.
 [functions]
-  node_bundler = "esbuild"
+  directory = "no-functions"
 
-[[redirects]]
-  from = "/*"
-  to   = "/index.html"
-  status = 200
+[dev]
+  framework = "#static"
